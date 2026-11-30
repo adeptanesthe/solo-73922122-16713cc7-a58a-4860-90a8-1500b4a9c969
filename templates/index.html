@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>永续合约 · 离线减仓台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="mark">▣</span>
+    <div>
+      <h1>永续合约 · 离线减仓台</h1>
+      <p class="sub">穿仓单办理 / 反向仓位减仓 / 只减仓挂单收缩</p>
+    </div>
+  </div>
+  <div class="topbar-meta">
+    <span>整数分计价</span><span>合约乘数 1</span><span>SQLite 回执留档</span>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>演练</h2>
+        <button id="refresh-scenarios" class="ghost small" type="button">刷新</button>
+      </div>
+      <ul id="scenario-list" class="scenario-list">
+        <li class="empty">暂无演练</li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>新建演练</h2>
+        <button id="load-sample" class="ghost small" type="button">加载样例</button>
+      </div>
+      <form id="scenario-form" class="stack" autocomplete="off">
+        <label class="field">
+          <span>品种</span>
+          <input id="symbol" name="symbol" value="BTCUSDT-PERP" maxlength="32" required>
+        </label>
+
+        <div class="subhead">
+          <span>账户仓位</span>
+          <button id="add-account" class="ghost small" type="button">+ 账户</button>
+        </div>
+        <div class="grid-head accounts-grid">
+          <span>编号</span><span>方向</span><span>手数</span><span>开仓价</span><span></span>
+        </div>
+        <div id="account-rows" class="rows"></div>
+
+        <div class="subhead">
+          <span>只减仓挂单（按入簿先后）</span>
+          <button id="add-order" class="ghost small" type="button">+ 挂单</button>
+        </div>
+        <div class="grid-head orders-grid">
+          <span>账户</span><span>手数</span><span></span>
+        </div>
+        <div id="order-rows" class="rows"></div>
+        <p class="hint">挂单方向随账户方向；列表顺序即入簿先后，收缩时从最新单起。</p>
+
+        <button class="primary" type="submit">创建演练</button>
+        <p id="create-error" class="error" hidden></p>
+      </form>
+    </section>
+  </aside>
+
+  <section class="workspace">
+    <div id="empty-state" class="panel empty-state">
+      <h2>选择或新建一场演练</h2>
+      <p>载入样例可快速体验：多空混合账面、同额浮盈的编号优先、以及减仓引起的挂单裁撤与缩减。</p>
+    </div>
+
+    <div id="scenario-view" hidden>
+      <section class="panel scenario-head">
+        <div>
+          <p class="eyebrow">当前演练</p>
+          <h2 id="scenario-title">—</h2>
+          <p id="scenario-meta" class="muted"></p>
+        </div>
+        <div id="status-pill" class="pill">—</div>
+      </section>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="panel-head"><h2>账户仓位</h2><span id="account-count" class="muted"></span></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>编号</th><th>方向</th><th class="num">手数</th><th class="num">开仓价</th></tr></thead>
+              <tbody id="accounts-body"></tbody>
+            </table>
+          </div>
+          <div class="panel-head sub"><h2>只减仓挂单</h2><span id="order-count" class="muted"></span></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>入簿序</th><th>账户</th><th>方向</th><th class="num">手数</th></tr></thead>
+              <tbody id="orders-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>办理穿仓单</h2></div>
+          <form id="liquidation-form" class="stack" autocomplete="off">
+            <label class="field"><span>单号</span><input name="order_no" maxlength="64" required placeholder="如 LQ-20261129-001"></label>
+            <div class="two-col">
+              <label class="field"><span>穿仓方向</span>
+                <select name="direction">
+                  <option value="long">多头穿仓（减空头）</option>
+                  <option value="short">空头穿仓（减多头）</option>
+                </select>
+              </label>
+              <label class="field"><span>待减手数</span><input name="lots" type="text" inputmode="numeric" required value="500"></label>
+            </div>
+            <div class="two-col">
+              <label class="field"><span>标记价（分）</span><input name="mark_price" inputmode="numeric" required value="10400"></label>
+              <label class="field"><span>破产价（分）</span><input name="bankruptcy_price" inputmode="numeric" required value="9600"></label>
+            </div>
+            <div class="form-actions">
+              <button class="primary" type="submit">提交办理</button>
+              <button id="replay-last" class="ghost" type="button" disabled>重送原请求</button>
+            </div>
+            <p id="liquidation-error" class="error" hidden></p>
+          </form>
+        </section>
+      </div>
+
+      <section id="receipt-panel" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="receipt-title">回执</h2>
+          <span id="receipt-badges" class="badges"></span>
+        </div>
+        <div id="receipt-summary" class="summary-strip"></div>
+        <div id="receipt-body"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>回执留档</h2><span id="receipt-count" class="muted"></span></div>
+        <div id="receipt-history" class="history"></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

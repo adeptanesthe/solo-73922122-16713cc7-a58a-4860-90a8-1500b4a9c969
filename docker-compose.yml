@@ -1,0 +1,14 @@
+services:
+  desk:
+    build: .
+    image: perp-reduce-desk:latest
+    ports:
+      - "8000:8000"
+    environment:
+      REDUCE_DESK_DB: /data/desk.sqlite3
+    volumes:
+      - desk-data:/data
+    restart: unless-stopped
+
+volumes:
+  desk-data:

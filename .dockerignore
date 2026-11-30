@@ -1,0 +1,10 @@
+.git
+__pycache__
+*.pyc
+.pytest_cache
+instance
+tests
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+README.md
