@@ -11,6 +11,9 @@ const state = {
   lastPayload: null,
   receipt: null,
   replay: false,
+  funding: null,
+  fundingReplay: false,
+  lastFundingPayload: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -67,7 +70,8 @@ function renderScenarioList() {
     name.textContent = scenario.symbol;
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = `#${scenario.id} · ${scenario.account_count} 户 · ${scenario.receipt_count} 张回执`;
+    meta.textContent = `#${scenario.id} · ${scenario.account_count} 户 · ${scenario.receipt_count} 张回执` +
+      (scenario.funding_count ? ` · ${scenario.funding_count} 期资金费` : "");
     main.append(name, meta);
 
     const time = document.createElement("div");
@@ -83,14 +87,20 @@ async function loadScenario(id) {
   try {
     const { data } = await api(`/api/scenarios/${id}`);
     state.current = data;
-    state.lastPayload = null;
     state.receipt = data.receipts.length
       ? data.receipts[data.receipts.length - 1]
       : null;
     state.replay = false;
+    state.lastPayload = null;
+    state.funding = data.funding_periods.length
+      ? data.funding_periods[data.funding_periods.length - 1]
+      : null;
+    state.fundingReplay = false;
+    state.lastFundingPayload = null;
     renderScenarioList();
     renderScenario();
     $("#replay-last").disabled = true;
+    $("#replay-funding").disabled = true;
   } catch (error) {
     alert(error.message);
   }
@@ -272,9 +282,11 @@ function renderScenario() {
   $("#scenario-view").hidden = false;
 
   const { scenario, accounts, orders, receipts } = state.current;
+  const fundingPeriods = state.current.funding_periods || [];
   $("#scenario-title").textContent = scenario.symbol;
   $("#scenario-meta").textContent =
     `演练 #${scenario.id} · 创建于 ${scenario.created_at.replace("T", " ").replace("+00:00", "Z")}`;
+  syncCutoffOptions(receipts);
 
   const pill = $("#status-pill");
   const last = receipts.length ? receipts[receipts.length - 1] : null;
@@ -327,11 +339,233 @@ function renderScenario() {
   }
 
   renderHistory(receipts);
+  renderFundingHistory(fundingPeriods);
   if (state.receipt) {
     renderReceipt(state.receipt, state.replay);
   } else {
     $("#receipt-panel").hidden = true;
   }
+  if (state.funding) {
+    renderFunding(state.funding, state.fundingReplay);
+  } else {
+    $("#funding-panel").hidden = true;
+  }
+}
+
+/* ---------- 资金费补记 ---------- */
+
+function syncCutoffOptions(receipts) {
+  const select = $("#funding-form select[name='cutoff']");
+  const previous = select.value;
+  select.textContent = "";
+  const opening = document.createElement("option");
+  opening.value = "opening";
+  opening.textContent = "开场仓位";
+  select.append(opening);
+  for (const receipt of receipts) {
+    const option = document.createElement("option");
+    option.value = `receipt:${receipt.receipt_no}`;
+    option.textContent =
+      `回执 #${receipt.receipt_no}（${receipt.status === "filled" ? "足额" : "缺口"}）之后`;
+    select.append(option);
+  }
+  if ([...select.options].some((option) => option.value === previous)) {
+    select.value = previous;
+  }
+}
+
+function fundingPayloadFromForm(form) {
+  const formData = new FormData(form);
+  const cutoff = String(formData.get("cutoff") || "opening");
+  const payload = {
+    period_no: String(formData.get("period_no") || "").trim(),
+    settle_price: String(formData.get("settle_price") || "").trim(),
+    rate_bps: String(formData.get("rate_bps") || "").trim(),
+    cutoff_type: cutoff === "opening" ? "opening" : "receipt",
+  };
+  if (payload.cutoff_type === "receipt") {
+    payload.cutoff_receipt_no = Number(cutoff.split(":")[1]);
+  }
+  return payload;
+}
+
+async function submitFunding(event) {
+  event.preventDefault();
+  const errorBox = $("#funding-error");
+  errorBox.hidden = true;
+  if (!state.current) return;
+  const payload = fundingPayloadFromForm(event.currentTarget);
+  try {
+    const { data, replayed } = await api(
+      `/api/scenarios/${state.current.scenario.id}/funding`,
+      { method: "POST", body: JSON.stringify(payload) }
+    );
+    state.lastFundingPayload = payload;
+    $("#replay-funding").disabled = false;
+    await afterFunding(data, replayed);
+  } catch (error) {
+    errorBox.textContent = error.message;
+    errorBox.hidden = false;
+  }
+}
+
+async function replayFunding() {
+  if (!state.lastFundingPayload || !state.current) return;
+  const errorBox = $("#funding-error");
+  errorBox.hidden = true;
+  try {
+    const { data, replayed } = await api(
+      `/api/scenarios/${state.current.scenario.id}/funding`,
+      { method: "POST", body: JSON.stringify(state.lastFundingPayload) }
+    );
+    await afterFunding(data, replayed);
+  } catch (error) {
+    errorBox.textContent = error.message;
+    errorBox.hidden = false;
+  }
+}
+
+async function afterFunding(period, replayed) {
+  state.funding = period;
+  state.fundingReplay = replayed;
+  const { data } = await api(`/api/scenarios/${state.current.scenario.id}`);
+  state.current = data;
+  await refreshScenarios();
+  renderScenario();
+  $("#funding-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderFundingHistory(periods) {
+  const box = $("#funding-history");
+  box.textContent = "";
+  $("#funding-count").textContent = `${periods.length} 期`;
+  if (!periods.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "尚未补记资金费。";
+    box.append(empty);
+    return;
+  }
+  for (const period of [...periods].reverse()) {
+    const item = document.createElement("div");
+    item.className = "history-item";
+    item.addEventListener("click", () => {
+      state.funding = period;
+      state.fundingReplay = false;
+      renderFunding(period, false);
+      $("#funding-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    const left = document.createElement("div");
+    const no = document.createElement("div");
+    no.className = "no";
+    no.textContent = `期 ${period.period_no} · #${period.period_id}`;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent =
+      `${period.account_count} 户 · 计费价 ${fmtPrice(period.settle_price)} · 费率 ${fmtBps(period.rate_bps)} · ` +
+      (period.cutoff_type === "opening" ? "开场截点" : `回执 #${period.cutoff_receipt_no} 截点`);
+    left.append(no, meta);
+
+    const right = document.createElement("div");
+    right.className = "right";
+    const net = document.createElement("span");
+    net.className = period.net_amount >= 0 ? "delta-up" : "delta-down";
+    net.textContent = `逐户净额 ${fmtSigned(period.net_amount)} 分`;
+    right.append(net);
+    item.append(left, right);
+    box.append(item);
+  }
+}
+
+function fmtBps(value) {
+  return `${value > 0 ? "+" : ""}${qtyFmt.format(value)} bp`;
+}
+
+function renderFunding(period, replayed) {
+  const panel = $("#funding-panel");
+  panel.hidden = false;
+  $("#funding-title").textContent = `资金费期 ${period.period_no} · #${period.period_id}`;
+
+  const badges = $("#funding-badges");
+  badges.textContent = "";
+  badges.append(
+    badge(
+      period.cutoff_type === "opening"
+        ? "开场仓位截点"
+        : `回执 #${period.cutoff_receipt_no} 之后截点`,
+      ""
+    )
+  );
+  if (replayed) badges.append(badge("原样重送 · 首份分录", "replay"));
+
+  const summary = $("#funding-summary");
+  summary.textContent = "";
+  summary.append(
+    summaryCell("计费价", fmtPrice(period.settle_price)),
+    summaryCell("费率", fmtBps(period.rate_bps)),
+    summaryCell("计费户数", `${fmtQty(period.account_count)} 户`),
+    summaryCell("逐户费额合计", `${fmtQty(period.total_fee)} 分`),
+    summaryCell("逐户净额", `${fmtSigned(period.net_amount)} 分`, period.net_amount >= 0 ? "pos" : "neg"),
+    summaryCell("清算账户差额", `${fmtSigned(period.clearing_amount)} 分`, period.clearing_amount >= 0 ? "pos" : "neg")
+  );
+
+  const body = $("#funding-body");
+  body.textContent = "";
+  const section = document.createElement("div");
+  section.className = "receipt-section";
+  const h3 = document.createElement("h3");
+  h3.textContent = "逐户分录与清算差额";
+  const count = document.createElement("span");
+  count.className = "muted";
+  count.textContent = `${period.entries.length} 行 · 收付相抵`;
+  h3.append(count);
+  section.append(h3, buildFundingTable(period.entries));
+  body.append(section);
+}
+
+function buildFundingTable(rows) {
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  const table = document.createElement("table");
+  table.className = "data-table";
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const [label, numeric] of [
+    ["行号", false],
+    ["账户/科目", false],
+    ["方向", false],
+    ["手数", true],
+    ["费额", true],
+    ["收付（+收 −付）", true],
+  ]) {
+    const th = document.createElement("th");
+    if (numeric) th.className = "num";
+    th.textContent = label;
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    const isClearing = row.kind === "clearing";
+    tr.append(
+      cell(`#${row.line_no}`),
+      cell(isClearing ? "演练清算账户" : `#${row.account_no}`),
+      isClearing ? cell("—") : sideCell(row.side),
+      isClearing ? numCell("—") : numCell(fmtQty(row.qty)),
+      numCell(fmtQty(row.fee))
+    );
+    const amount = numCell(fmtSigned(row.amount));
+    amount.classList.add(row.amount >= 0 ? "delta-up" : "delta-down");
+    tr.append(amount);
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  wrap.append(table);
+  return wrap;
 }
 
 function cell(text) {
@@ -667,6 +901,8 @@ function init() {
   $("#scenario-form").addEventListener("submit", submitScenario);
   $("#liquidation-form").addEventListener("submit", submitLiquidation);
   $("#replay-last").addEventListener("click", replayLast);
+  $("#funding-form").addEventListener("submit", submitFunding);
+  $("#replay-funding").addEventListener("click", replayFunding);
 
   refreshScenarios().catch((error) => console.error(error));
 }

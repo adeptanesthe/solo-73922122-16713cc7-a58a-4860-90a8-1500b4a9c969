@@ -17,6 +17,13 @@ OPPOSITE = {LONG: SHORT, SHORT: LONG}
 FILLED = "filled"
 SHORTAGE = "shortage"
 
+CUTOFF_OPENING = "opening"
+CUTOFF_RECEIPT = "receipt"
+CUTOFF_TYPES = (CUTOFF_OPENING, CUTOFF_RECEIPT)
+
+ENTRY_ACCOUNT = "account"
+ENTRY_CLEARING = "clearing"
+
 _INT_RE = re.compile(r"^[+-]?\d+$")
 
 
@@ -61,6 +68,25 @@ class LiquidationRequest:
             "lots": self.lots,
             "mark_price": self.mark_price,
             "bankruptcy_price": self.bankruptcy_price,
+        }
+
+
+@dataclass(frozen=True)
+class FundingRequest:
+    period_no: str
+    settle_price: int
+    rate_bps: int
+    cutoff_type: str
+    cutoff_receipt_no: Optional[int] = None
+
+    def as_payload(self) -> dict:
+        """幂等比较所用的规范载荷（不含 cutoff_type 时按对象比较，见下）。"""
+        return {
+            "period_no": self.period_no,
+            "settle_price": self.settle_price,
+            "rate_bps": self.rate_bps,
+            "cutoff_type": self.cutoff_type,
+            "cutoff_receipt_no": self.cutoff_receipt_no,
         }
 
 
@@ -143,6 +169,96 @@ def normalize_liquidation(payload: dict) -> LiquidationRequest:
         mark_price=_int_field(payload.get("mark_price"), "mark_price", minimum=0),
         bankruptcy_price=_int_field(payload.get("bankruptcy_price"), "bankruptcy_price", minimum=0),
     )
+
+
+def normalize_funding(payload: dict) -> FundingRequest:
+    """校验资金费补记请求；期号允许整数或文本，统一按文本比较。"""
+    if not isinstance(payload, dict):
+        raise ValidationError("request", "资金费补记必须为对象")
+    raw_period = payload.get("period_no")
+    if isinstance(raw_period, int) and not isinstance(raw_period, bool):
+        raw_period = str(raw_period)
+    period_no = _text_field(raw_period, "period_no", max_length=64)
+
+    cutoff_type = payload.get("cutoff_type")
+    if cutoff_type not in CUTOFF_TYPES:
+        raise ValidationError(
+            "cutoff_type", "截点只能为 opening（开场）或 receipt（既有回执）"
+        )
+    cutoff_receipt_no: Optional[int] = None
+    if cutoff_type == CUTOFF_RECEIPT:
+        cutoff_receipt_no = _int_field(
+            payload.get("cutoff_receipt_no"), "cutoff_receipt_no", minimum=1
+        )
+
+    return FundingRequest(
+        period_no=period_no,
+        settle_price=_int_field(payload.get("settle_price"), "settle_price", minimum=0),
+        rate_bps=_int_field(payload.get("rate_bps"), "rate_bps"),
+        cutoff_type=cutoff_type,
+        cutoff_receipt_no=cutoff_receipt_no,
+    )
+
+
+def funding_fee(qty: int, settle_price: int, rate_bps: int) -> int:
+    """单户本期资金费绝对值（分）：每手 × 计费价 × |费率| / 10000，舍去不足一分。
+
+    乘数固定为 1；先乘后除，避免整数提前截断。
+    """
+    return (qty * settle_price * abs(rate_bps)) // 10000
+
+
+def funding_amount(side: str, fee: int, rate_bps: int) -> int:
+    """把绝对费额换成有符号收付：正数为收取，负数为支付。
+
+    正费率多头付、空头收；负费率反向；零费率不产生收付。
+    """
+    if rate_bps == 0:
+        return 0
+    long_pays = rate_bps > 0
+    if side == LONG:
+        return -fee if long_pays else fee
+    return fee if long_pays else -fee
+
+
+def plan_funding(positions: Iterable[Tuple[int, str, int]], settle_price: int, rate_bps: int) -> dict:
+    """按截点仓位生成逐户资金费分录与清算账户差额。
+
+    ``positions`` 为 ``(account_no, side, qty_at_cutoff)``；手数非正的账户
+    不产生分录。每户费额独立向下取整（舍去不足一分），清算账户记入
+    ``-净额``，使本期逐户分录与清算分录合计为 0。
+    """
+    if settle_price < 0:
+        raise ValidationError("settle_price", "不得小于 0")
+
+    entries: List[dict] = []
+    net_amount = 0
+    total_fee = 0
+    for account_no, side, qty in sorted(positions, key=lambda item: item[0]):
+        if qty <= 0:
+            continue
+        fee = funding_fee(qty, settle_price, rate_bps)
+        amount = funding_amount(side, fee, rate_bps)
+        entries.append(
+            {
+                "account_no": account_no,
+                "side": side,
+                "qty": qty,
+                "fee": fee,
+                "amount": amount,
+            }
+        )
+        total_fee += fee
+        net_amount += amount
+
+    return {
+        "entries": entries,
+        "account_count": len(entries),
+        "total_fee": total_fee,
+        "net_amount": net_amount,
+        "clearing_amount": -net_amount,
+    }
+
 
 
 def per_lot_profit(side: str, open_price: int, mark_price: int) -> int:

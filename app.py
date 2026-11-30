@@ -52,6 +52,17 @@ def create_app(config: dict | None = None) -> Flask:
             409,
         )
 
+    @app.errorhandler(db.FundingPeriodConflict)
+    def handle_funding_conflict(error: db.FundingPeriodConflict):
+        return (
+            jsonify({"error": "period_no_conflict", "message": str(error)}),
+            409,
+        )
+
+    @app.errorhandler(db.FundingPeriodNotFound)
+    def handle_funding_missing(error: db.FundingPeriodNotFound):
+        return jsonify({"error": "not_found", "message": "资金费期不存在"}), 404
+
     @app.errorhandler(404)
     def handle_404(_error):
         if request.path.startswith("/api/"):
@@ -107,6 +118,28 @@ def create_app(config: dict | None = None) -> Flask:
         if replayed:
             response.headers["X-Idempotent-Replay"] = "true"
         return response, 200
+
+    @app.post("/api/scenarios/<int:scenario_id>/funding")
+    def api_create_funding(scenario_id: int):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            raise engine.ValidationError("body", "请求体必须为 JSON 对象")
+        period, replayed = db.create_funding_period(get_conn(), scenario_id, payload)
+        response = jsonify(period)
+        if replayed:
+            response.headers["X-Idempotent-Replay"] = "true"
+        return response, 201
+
+    @app.get("/api/scenarios/<int:scenario_id>/funding")
+    def api_list_funding(scenario_id: int):
+        db.scenario_snapshot(get_conn(), scenario_id)
+        return jsonify(
+            {"periods": db.list_funding_periods(get_conn(), scenario_id)}
+        )
+
+    @app.get("/api/scenarios/<int:scenario_id>/funding/<int:period_id>")
+    def api_get_funding(scenario_id: int, period_id: int):
+        return jsonify(db.get_funding_period(get_conn(), scenario_id, period_id))
 
     @app.get("/api/samples")
     def api_samples():

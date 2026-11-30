@@ -128,6 +128,35 @@
         </section>
       </div>
 
+      <section class="panel">
+        <div class="panel-head"><h2>补记资金费</h2><span class="muted">每场演练独立计期</span></div>
+        <form id="funding-form" class="stack" autocomplete="off">
+          <div class="two-col">
+            <label class="field"><span>期号</span><input name="period_no" maxlength="64" required placeholder="如 20261130-01"></label>
+            <label class="field"><span>费率（基点，带符号）</span><input name="rate_bps" inputmode="numeric" required value="10" placeholder="正数多头付，负数反向"></label>
+          </div>
+          <div class="two-col">
+            <label class="field"><span>计费价（分）</span><input name="settle_price" inputmode="numeric" required value="10400"></label>
+            <label class="field"><span>截点</span>
+              <select name="cutoff">
+                <option value="opening">开场仓位</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint">每户 = 手数 × 计费价 × |费率| ÷ 10000，舍去不足一分；选回执则按该回执办理后的仓位计费，之后的减仓不计入本期。</p>
+          <div class="form-actions">
+            <button class="primary" type="submit">补记本期</button>
+            <button id="replay-funding" class="ghost" type="button" disabled>原样重送</button>
+          </div>
+          <p id="funding-error" class="error" hidden></p>
+        </form>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>资金费分录</h2><span id="funding-count" class="muted"></span></div>
+        <div id="funding-history" class="history"></div>
+      </section>
+
       <section id="receipt-panel" class="panel" hidden>
         <div class="panel-head">
           <h2 id="receipt-title">回执</h2>
@@ -135,6 +164,15 @@
         </div>
         <div id="receipt-summary" class="summary-strip"></div>
         <div id="receipt-body"></div>
+      </section>
+
+      <section id="funding-panel" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="funding-title">资金费分录</h2>
+          <span id="funding-badges" class="badges"></span>
+        </div>
+        <div id="funding-summary" class="summary-strip"></div>
+        <div id="funding-body"></div>
       </section>
 
       <section class="panel">
